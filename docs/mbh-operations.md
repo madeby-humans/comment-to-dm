@@ -25,21 +25,37 @@ for the full deployment guide; this page lists only our steps and choices.
       Meta delivers nothing and shows no error)
 - [ ] Disconnect any other DM tool (ManyChat, LinkDM…)
 
-**1.2 Meta app (MBH-337)**
+**1.2 Meta app (MBH-337)**, done 2026-12-11
 
-- [ ] developers.facebook.com → create app → use case "Manage messaging and
-      content on Instagram"
-- [ ] **Instagram Login** (API setup with Instagram business login), not
-      Unified login: Unified tokens cannot be refreshed. Leave
-      `META_LOGIN_CONFIG_ID` unset. If the dashboard only offers Unified login
-      (apps created from October 2026), follow the Unified section of
-      setup.md instead and expect to reconnect every 60 days.
-- [ ] Scopes: `instagram_business_basic`, `instagram_business_manage_comments`,
-      `instagram_business_manage_messages`
-- [ ] Add our Instagram account as an Instagram tester and accept the invite
-      in the Instagram app
-- [ ] Copy the Instagram app ID and secret into `INSTAGRAM_APP_ID` /
-      `INSTAGRAM_APP_SECRET`
+Our app (ID `1516445710402079`) was created after October 2026, so Meta only
+offered **API setup with Unified login**. The older "inicio de sesión con
+Facebook" setup is legacy and OpenReply does not support it. What we set up:
+
+- [x] App with the "Manage messaging and content on Instagram" use case
+- [x] Business portfolio **Made by Humans** (ID `2146593189305766`), unverified.
+      Business Verification is not needed for our own account. The Instagram
+      account is added under Business settings → Cuentas → Cuentas de Instagram
+- [x] Login configuration `1173699435056409`: a system user token (SUAT)
+      that **never expires**, so the 60-day refresh does not apply. Permissions:
+      `instagram_basic`, `instagram_manage_messages`, `instagram_manage_comments`,
+      plus `business_management` (added through Permisos y funciones). Without
+      `business_management`, connecting fails with "No Instagram account is
+      assigned to this login"
+- [x] Instagram account added as a tester
+- [x] App ID and app secret (Configuración de la app → Básica) stored in the
+      password manager
+
+Env for deploy (replaces `INSTAGRAM_APP_ID` / `INSTAGRAM_APP_SECRET`):
+
+| Variable | Value |
+| --- | --- |
+| `META_LOGIN_CONFIG_ID` | `1173699435056409` |
+| `META_APP_ID` | App ID from Configuración de la app → Básica |
+| `FACEBOOK_APP_SECRET` | App secret from the same page (also verifies webhooks) |
+
+Still to do in Phase 2: replace the configuration's placeholder redirect URL
+with `https://<host>/api/instagram/callback`, and configure the webhook on the
+**API setup with Unified login** tab.
 
 ## Phase 2: deploy and run the gate test
 
@@ -61,12 +77,13 @@ Done when the dashboard loads on HTTPS and Settings shows the worker healthy.
 
 **2.2 Webhooks, policy pages, Live (MBH-339)**
 
-- [ ] Webhook callback `https://<host>/api/webhook`, verify token =
+- [ ] Login configuration `1173699435056409` → redirect URL
+      `https://<host>/api/instagram/callback`
+- [ ] Webhook (on the Unified login tab) callback `https://<host>/api/webhook`, verify token =
       `WEBHOOK_VERIFY_TOKEN`; subscribe to `comments` and `messages`
 - [ ] Privacy policy URL `https://<host>/privacy`
 - [ ] Data deletion: choose **Data deletion callback URL** and enter
-      `https://<host>/api/meta/data-deletion` (MBH-344). Fill the same URL in
-      the Instagram product's "Data deletion request URL"
+      `https://<host>/api/meta/data-deletion` (MBH-344)
 - [ ] Switch the app to **Live** (no webhooks are sent in Development mode)
 - [ ] Connect the Instagram account in the dashboard
 
