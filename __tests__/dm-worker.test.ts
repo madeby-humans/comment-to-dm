@@ -401,6 +401,33 @@ describe("DM Worker — Full Pipeline", () => {
     });
   });
 
+  it("sends one of the campaign's rotating DM variants and logs which (MBH-342)", async () => {
+    mockPrisma.automation.findMany.mockResolvedValueOnce([
+      {
+        ...mockAutomation,
+        dmMessages: ["Variant A for {username}", "Variant B for {username}", "Variant C for {username}"],
+      },
+    ]);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      await getProcessor()(createMockJob());
+    } finally {
+      random.mockRestore();
+    }
+
+    expect(mockSendPrivateReply).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "comment_555",
+      "Variant B for commenter_user"
+    );
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "SENT", dmVariant: 1 }),
+      })
+    );
+  });
+
   it("should skip when no automations match the media", async () => {
     mockPrisma.automation.findMany.mockResolvedValue([]);
     const processor = getProcessor();

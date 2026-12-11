@@ -55,6 +55,8 @@ while true; do
       if [ "$last_slot" != "$hhmm" ]; then
         last_slot="$hhmm"
         call attach-next-reel
+        # MBH-343: phone alerts when the worker, webhooks or sends break.
+        call watchdog
       fi
       ;;
   esac

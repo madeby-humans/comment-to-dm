@@ -206,6 +206,9 @@ model Automation {
   // postId / matchAnyPost do not apply to it.
   dmTriggerEnabled Boolean @default(false)
   dmMessage      String
+  // Rotating DM texts. Each send picks one at random; empty sends dmMessage.
+  // dmMessage is kept equal to the first variant (lib/automation/dm-variants.ts).
+  dmMessages     String[] @default([])
   openingDmEnabled     Boolean @default(false)
   openingDmMessage     String?
   openingDmButtonLabel String?
@@ -255,6 +258,8 @@ model DmLog {
   attempts      Int      @default(0)
   dmSentAt      DateTime?
   errorMessage  String?
+  // Which of the campaign's DM variants was sent, starting at 0.
+  dmVariant     Int?
 
   // The public comment reply is delivered independently of the DM, so its
   // outcome is tracked separately. publicReplySentAt makes it idempotent across
@@ -441,6 +446,21 @@ model ZernioConnection {
 }
 
 // Claims persist independently of BullMQ retention so old taps never resend.
+/// Record of a Meta data-deletion callback (MBH-344), so the status URL Meta
+/// shows the person can confirm what was removed.
+model DataDeletionRequest {
+  id               String   @id @default(cuid())
+  confirmationCode String   @unique
+  /// App-scoped Instagram user id from the signed request.
+  userId           String
+  dmLogsDeleted    Int      @default(0)
+  linkClicksDeleted Int     @default(0)
+  accountsDeleted  Int      @default(0)
+  createdAt        DateTime @default(now())
+
+  @@index([userId])
+}
+
 model PostbackDelivery {
   id String @id
   createdAt DateTime @default(now())

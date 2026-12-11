@@ -1,3 +1,5 @@
+> **Made by Humans fork.** This is our fork of OpenReply with rotating DM text, push alerts and a signed Meta data-deletion callback added. Setup, phases and our configuration: [docs/mbh-operations.md](docs/mbh-operations.md).
+
 <p align="center">Questions or suggestions? <a href="https://discord.gg/p8DCB3USpM">Join the Discord</a>.</p>
 
 <div align="center">
