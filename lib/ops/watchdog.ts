@@ -9,9 +9,12 @@
 
 import { prisma } from "@/lib/db/client";
 import { getWorkerHealth } from "@/lib/ops/worker-health";
-import { sendAlert, type AlertResult } from "@/lib/ops/alerts";
+import { sendAlert, withTimeout, type AlertResult } from "@/lib/ops/alerts";
 
 const HOUR_MS = 60 * 60 * 1000;
+// Long enough for a slow Neon cold start, short enough to answer well inside
+// a serverless function's time limit.
+const CHECK_TIMEOUT_MS = 15_000;
 
 function numberEnv(name: string, fallback: number): number {
   const raw = process.env[name]?.trim();
@@ -20,51 +23,60 @@ function numberEnv(name: string, fallback: number): number {
   return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+type CheckName = "worker" | "send_failures" | "comment_events";
+
 export interface WatchdogCheck {
-  name: "worker" | "send_failures" | "comment_events";
+  name: CheckName;
   ok: boolean;
   detail: string;
   alert?: AlertResult;
 }
 
+function workerDownAlert(detail: string) {
+  return sendAlert({
+    kind: "worker_down",
+    title: "DM worker is down",
+    message: `The DM worker stopped reporting: ${detail}. No DMs go out until it is back.`,
+    priority: 5,
+  });
+}
+
 export async function checkWorker(): Promise<WatchdogCheck> {
-  const health = await getWorkerHealth();
+  let health;
+  try {
+    // The heartbeat lives in Redis; a Redis outage stops every send, so it
+    // counts as the worker being down rather than as a crashed check.
+    health = await withTimeout(getWorkerHealth(), 5000, "Worker heartbeat read");
+  } catch (error) {
+    const detail = `heartbeat unreadable (${error instanceof Error ? error.message : String(error)}); Redis may be down`;
+    return { name: "worker", ok: false, detail, alert: await workerDownAlert(detail) };
+  }
   if (health.healthy) {
     return { name: "worker", ok: true, detail: "heartbeat fresh" };
   }
   const detail = health.heartbeat
     ? `last heartbeat ${Math.round((health.ageMs ?? 0) / 1000)}s ago from ${health.heartbeat.hostname ?? "unknown host"}`
     : "no heartbeat in Redis (worker stopped, or never started)";
-  const alert = await sendAlert({
-    kind: "worker_down",
-    title: "DM worker is down",
-    message: `The DM worker stopped reporting: ${detail}. No DMs go out until it is back.`,
-    priority: 5,
-  });
-  return { name: "worker", ok: false, detail, alert };
+  return { name: "worker", ok: false, detail, alert: await workerDownAlert(detail) };
 }
 
 /**
- * Repeated send failures: DMs that ended FAILED, plus worker job errors, in the
- * last hour. ALERT_SEND_FAILURE_THRESHOLD (default 5) sets how many count as
- * "repeated".
+ * Repeated send failures: comments whose DM ended FAILED in the last hour, one
+ * per comment however many retries it took. ALERT_SEND_FAILURE_THRESHOLD
+ * (default 5) sets how many count as "repeated"; 0 turns the check off.
  */
 export async function checkSendFailures(now = new Date()): Promise<WatchdogCheck> {
   const threshold = numberEnv("ALERT_SEND_FAILURE_THRESHOLD", 5);
+  if (threshold === 0) {
+    return { name: "send_failures", ok: true, detail: "check disabled" };
+  }
   const since = new Date(now.getTime() - HOUR_MS);
 
-  const [failedDms, workerErrors] = await Promise.all([
-    prisma.dmLog.count({
-      where: { status: "FAILED", updatedAt: { gte: since } },
-    }),
-    prisma.operationalEvent.count({
-      where: { source: "WORKER", level: "ERROR", createdAt: { gte: since } },
-    }),
-  ]);
-  const total = failedDms + workerErrors;
-  const detail = `${failedDms} failed DMs and ${workerErrors} worker errors in the last hour`;
-
-  if (threshold === 0 || total < threshold) {
+  const failedDms = await prisma.dmLog.count({
+    where: { status: "FAILED", updatedAt: { gte: since } },
+  });
+  const detail = `${failedDms} DMs failed in the last hour`;
+  if (failedDms < threshold) {
     return { name: "send_failures", ok: true, detail };
   }
 
@@ -84,10 +96,11 @@ export async function checkSendFailures(now = new Date()): Promise<WatchdogCheck
 
 /**
  * No comment events for ALERT_NO_EVENTS_HOURS (default 24) on an account that
- * has an active campaign at least that old. Usually means webhooks stopped
+ * has an active campaign at least that old: no webhook reached its workspace
+ * and no comment reached a campaign. Usually means webhooks stopped
  * (subscription dropped, app back in Development mode, "Allow access to
- * messages" turned off), though a genuinely quiet post looks the same.
- * Set ALERT_NO_EVENTS_HOURS=0 to turn this check off.
+ * messages" turned off). A genuinely quiet account looks the same, so this
+ * alert repeats at most once a day. ALERT_NO_EVENTS_HOURS=0 turns it off.
  */
 export async function checkCommentEvents(now = new Date()): Promise<WatchdogCheck> {
   const hours = numberEnv("ALERT_NO_EVENTS_HOURS", 24);
@@ -115,21 +128,30 @@ export async function checkCommentEvents(now = new Date()): Promise<WatchdogChec
       username: automation.instagramAccount.username,
     });
   }
+  const workspaceIds = [...new Set([...accounts.values()].map((a) => a.workspaceId))];
 
-  const silent: string[] = [];
-  for (const [instagramAccountId, account] of accounts) {
-    // Any comment that reached a campaign (webhook or polling) leaves a DmLog
-    // row; any webhook delivery leaves a WebhookEvent. Either proves events flow.
-    const [logs, webhooks] = await Promise.all([
-      prisma.dmLog.count({
-        where: { instagramAccountId, createdAt: { gte: since } },
-      }),
-      prisma.webhookEvent.count({
-        where: { workspaceId: account.workspaceId, createdAt: { gte: since } },
-      }),
-    ]);
-    if (logs === 0 && webhooks === 0) silent.push(`@${account.username}`);
-  }
+  // One grouped query each instead of two per account.
+  const [logsByAccount, webhooksByWorkspace] = await Promise.all([
+    prisma.dmLog.groupBy({
+      by: ["instagramAccountId"],
+      where: { instagramAccountId: { in: [...accounts.keys()] }, createdAt: { gte: since } },
+      _count: { _all: true },
+    }),
+    prisma.webhookEvent.groupBy({
+      by: ["workspaceId"],
+      where: { workspaceId: { in: workspaceIds }, createdAt: { gte: since } },
+      _count: { _all: true },
+    }),
+  ]);
+  const accountsWithLogs = new Set(logsByAccount.map((row) => row.instagramAccountId));
+  const workspacesWithWebhooks = new Set(webhooksByWorkspace.map((row) => row.workspaceId));
+
+  const silent = [...accounts]
+    .filter(
+      ([id, account]) =>
+        !accountsWithLogs.has(id) && !workspacesWithWebhooks.has(account.workspaceId)
+    )
+    .map(([, account]) => `@${account.username}`);
 
   if (silent.length === 0) {
     return { name: "comment_events", ok: true, detail: `events seen for ${accounts.size} account(s)` };
@@ -139,26 +161,28 @@ export async function checkCommentEvents(now = new Date()): Promise<WatchdogChec
   const alert = await sendAlert({
     kind: "no_comment_events",
     title: "No comment events",
-    message: `${detail} despite active campaigns. Check the Meta webhook subscription, that the app is Live, and "Allow access to messages" in Instagram.`,
+    message: `${detail} despite active campaigns. Check the Meta webhook subscription, that the app is Live, and "Allow access to messages" in Instagram. If the post is just quiet, pause its campaign to silence this.`,
     priority: 3,
+    cooldownSeconds: 24 * 60 * 60,
   });
   return { name: "comment_events", ok: false, detail, alert };
 }
 
+const CHECKS: Array<[CheckName, () => Promise<WatchdogCheck>]> = [
+  ["worker", () => checkWorker()],
+  ["send_failures", () => checkSendFailures()],
+  ["comment_events", () => checkCommentEvents()],
+];
+
 export async function runWatchdog(): Promise<WatchdogCheck[]> {
-  const checks = [checkWorker, checkSendFailures, checkCommentEvents];
-  const results: WatchdogCheck[] = [];
-  for (const check of checks) {
-    try {
-      results.push(await check());
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      results.push({
-        name: check === checkWorker ? "worker" : check === checkSendFailures ? "send_failures" : "comment_events",
-        ok: false,
-        detail: `check crashed: ${message}`,
-      });
-    }
-  }
-  return results;
+  return Promise.all(
+    CHECKS.map(async ([name, check]) => {
+      try {
+        return await withTimeout(check(), CHECK_TIMEOUT_MS, `${name} check`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { name, ok: false, detail: `check crashed: ${message}` };
+      }
+    })
+  );
 }

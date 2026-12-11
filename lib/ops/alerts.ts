@@ -30,6 +30,8 @@ export interface Alert {
   message: string;
   /** ntfy priority: 3 default, 4 high, 5 urgent. */
   priority?: 3 | 4 | 5;
+  /** Minimum gap between two alerts of this kind. Default one hour. */
+  cooldownSeconds?: number;
 }
 
 export interface AlertResult {
@@ -42,6 +44,21 @@ export interface AlertResult {
 export const ALERT_COOLDOWN_SECONDS = 60 * 60;
 
 const cooldownKey = (kind: AlertKind) => `alerts:sent:${kind}`;
+
+// The shared Redis client never gives up on a command while reconnecting
+// (BullMQ needs maxRetriesPerRequest: null), so during a Redis outage a call
+// would hang forever. Alerts must still go out then.
+const REDIS_TIMEOUT_MS = 3000;
+
+export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 export function alertChannelsConfigured(env = process.env): string[] {
   const channels: string[] = [];
@@ -117,12 +134,16 @@ export async function sendAlert(alert: Alert): Promise<AlertResult> {
   // Claim the hourly slot first, so concurrent callers send one alert, not two.
   let claimed: string | null;
   try {
-    claimed = await getRedisConnection().set(
-      cooldownKey(alert.kind),
-      new Date().toISOString(),
-      "EX",
-      ALERT_COOLDOWN_SECONDS,
-      "NX"
+    claimed = await withTimeout(
+      getRedisConnection().set(
+        cooldownKey(alert.kind),
+        new Date().toISOString(),
+        "EX",
+        alert.cooldownSeconds ?? ALERT_COOLDOWN_SECONDS,
+        "NX"
+      ),
+      REDIS_TIMEOUT_MS,
+      "Alert cooldown"
     );
   } catch (error) {
     // Redis down is itself worth hearing about: send without the cooldown.
@@ -149,9 +170,11 @@ export async function sendAlert(alert: Alert): Promise<AlertResult> {
 
   if (delivered.length === 0) {
     // Nothing went out, so free the slot and let the next check try again.
-    await getRedisConnection()
-      .del(cooldownKey(alert.kind))
-      .catch(() => undefined);
+    await withTimeout(
+      getRedisConnection().del(cooldownKey(alert.kind)),
+      REDIS_TIMEOUT_MS,
+      "Alert cooldown release"
+    ).catch(() => undefined);
     return { sent: false, reason: "delivery_failed", channels };
   }
   return { sent: true, channels: delivered };

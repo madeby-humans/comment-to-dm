@@ -544,6 +544,18 @@ export async function PATCH(request: NextRequest) {
     automationData.postUrl = null;
   }
   // Keep the DM variants and dmMessage (always the first variant) in sync.
+  // A client that edits only dmMessage replaces the first variant, so the new
+  // text is what actually gets sent instead of the stored list.
+  if (
+    automationData.dmMessages === undefined &&
+    automationData.dmMessage !== undefined &&
+    existing.dmMessages.length > 0
+  ) {
+    automationData.dmMessages = [
+      automationData.dmMessage,
+      ...existing.dmMessages.slice(1),
+    ];
+  }
   if (automationData.dmMessages !== undefined) {
     const variants = normalizeDmVariants(
       automationData.dmMessage ?? "",

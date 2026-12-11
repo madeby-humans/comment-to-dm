@@ -81,7 +81,15 @@ export function deletionStatusUrl(code: string): string {
 }
 
 /**
- * Delete everything stored about one Instagram user:
+ * Delete everything stored about one Instagram user.
+ *
+ * Meta sends these callbacks for people who authorised the app, i.e. account
+ * owners, and `user_id` is their app-scoped id. Commenters never authorise the
+ * app, and the commenter id stored on DmLog is an Instagram-scoped id (IGSID)
+ * that cannot be mapped to it, so the DmLog / LinkClick deletes are a best
+ * effort that only matches if the ids happen to coincide. Requests from
+ * commenters by other channels are handled manually (see /data-deletion).
+ * What is deleted:
  *  - as a commenter/DM recipient: their DM log rows and their link clicks
  *  - as an account owner who connected Instagram: the connected account, which
  *    cascades to its campaigns, logs, links and follower history

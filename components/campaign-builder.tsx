@@ -419,9 +419,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       wholeWordMatch,
       dmTriggerEnabled,
       dmMessage,
-      dmMessages: [dmMessage, ...dmExtraVariants]
-        .map((m) => m.trim())
-        .filter(Boolean),
+      // Only a real list of versions is stored; one version stays in dmMessage.
+      dmMessages: dmExtraVariants.some((m) => m.trim())
+        ? [dmMessage, ...dmExtraVariants].map((m) => m.trim()).filter(Boolean)
+        : [],
       openingDmEnabled,
       openingDmMessage: openingDmEnabled ? openingDmMessage : null,
       openingDmButtonLabel: openingDmEnabled ? openingDmButtonLabel : null,

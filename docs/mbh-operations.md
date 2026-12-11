@@ -107,17 +107,23 @@ Starting drafts for the first campaign (edit to fit the post):
 - Self-hosted with Docker: `scripts/cron.sh` already calls the watchdog every
   5 minutes.
 
-| Alert | Fires when | Priority |
-| --- | --- | --- |
-| DM worker is down | Worker heartbeat older than 2 minutes | urgent |
-| Instagram token refresh failed | Daily refresh cron fails for an account | urgent |
-| DMs are failing | ≥ `ALERT_SEND_FAILURE_THRESHOLD` (5) failed DMs + worker errors in an hour | high |
-| No comment events | An account with a campaign older than 24h got no webhook or comment in 24h | default |
+| Alert | Fires when | Priority | Repeats at most |
+| --- | --- | --- | --- |
+| DM worker is down | Worker heartbeat older than 2 minutes, or Redis unreachable | urgent | hourly |
+| Instagram token refresh failed | Daily refresh cron fails for an account | urgent | hourly |
+| DMs are failing | ≥ `ALERT_SEND_FAILURE_THRESHOLD` (5) comments whose DM failed in an hour | high | hourly |
+| No comment events | An account with a campaign older than 24h got no webhook and no keyword comment in 24h | default | daily |
+
+A quiet post looks the same as broken webhooks to the last check; pause the
+campaign on a post that has gone quiet to silence it.
 
 **Data deletion.** Meta POSTs a `signed_request`; we verify the HMAC with the
 app secret, delete that user's DM logs and link clicks (and, if the user is a
 connected account owner, the account and its campaigns), and return a
 confirmation code with a status URL `/data-deletion/status?code=…`.
+Meta only sends these for people who authorised the app (account owners).
+Commenters are stored under a different Instagram-scoped id that cannot be
+matched, so a commenter's deletion request is handled by hand.
 
 ## Phase 4: harden and monitor
 

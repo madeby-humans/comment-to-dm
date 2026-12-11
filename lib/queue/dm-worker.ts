@@ -211,11 +211,15 @@ function buildInlineLinkFallback(
   return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
 }
 
-/** A copy of the campaign whose dmMessage is one of its rotating variants. */
+/**
+ * A copy of the campaign whose dmMessage is one of its rotating variants, and
+ * that variant's index for the DM log.
+ */
 function withPickedDmVariant<T extends { dmMessage: string; dmMessages?: string[] | null }>(
   automation: T
-): T {
-  return { ...automation, dmMessage: pickDmVariant(automation).message };
+): { automation: T; dmVariant: number } {
+  const picked = pickDmVariant(automation);
+  return { automation: { ...automation, dmMessage: picked.message }, dmVariant: picked.index };
 }
 
 type RevealAutomation = {
@@ -1297,13 +1301,14 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     return;
   }
 
+  const reveal = withPickedDmVariant(automation);
   try {
     const delivered = await sendPostbackOnce({
       operationId,
       send: () =>
         sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: withPickedDmVariant(automation),
+          automation: reveal.automation,
           userId: userId,
           commenterName: commenterName,
           context: "postback",
@@ -1355,8 +1360,9 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
         commentId: dedupeId,
         status: "SENT",
         dmSentAt: new Date(),
+        dmVariant: reveal.dmVariant,
       },
-      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null, dmVariant: reveal.dmVariant },
     });
   } catch (originalError) {
     const error = classifySendError(originalError);
@@ -1628,6 +1634,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       continue;
     }
 
+    // Which DM version the reveal used; null when only the follow prompt went out.
+    let revealedVariant: number | null = null;
     try {
       if (sendFollowPrompt) {
         const promptText = renderMessageWithoutLink({
@@ -1645,9 +1653,11 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           payload: `followcheck:${automation.id}`,
         });
       } else {
+        const reveal = withPickedDmVariant(automation);
+        revealedVariant = reveal.dmVariant;
         await sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: withPickedDmVariant(automation),
+          automation: reveal.automation,
           userId: senderId,
           commenterName: commenterName,
           context: "message trigger",
@@ -1686,11 +1696,13 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           commenterName,
           status: "SENT",
           dmSentAt: new Date(),
+          dmVariant: revealedVariant,
         },
         update: {
           status: "SENT",
           dmSentAt: new Date(),
           errorMessage: null,
+          dmVariant: revealedVariant,
         },
       });
     } catch (error) {
