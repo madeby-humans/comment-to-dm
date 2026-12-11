@@ -468,5 +468,8 @@
   "{name} Campaign Report": "Отчёт по кампании «{name}»",
   "{type} post": "Пост {type}",
   "”": "»",
-  "← Campaigns": "← Кампании"
+  "← Campaigns": "← Кампании",
+  "+ Add another DM version": "+ Добавить ещё вариант сообщения",
+  "Remove DM version": "Удалить вариант сообщения",
+  "Each person gets one version at random, so DMs don't look identical.": "Каждый получает случайный вариант, чтобы сообщения не были одинаковыми."
 }

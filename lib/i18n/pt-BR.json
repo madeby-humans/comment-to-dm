@@ -468,5 +468,8 @@
   "{name} Campaign Report": "Relatório da campanha {name}",
   "{type} post": "Publicação {type}",
   "”": "”",
-  "← Campaigns": "← Campanhas"
+  "← Campaigns": "← Campanhas",
+  "+ Add another DM version": "+ Adicionar outra versão da DM",
+  "Remove DM version": "Remover versão da DM",
+  "Each person gets one version at random, so DMs don't look identical.": "Cada pessoa recebe uma versão aleatória, para que as DMs não fiquem idênticas."
 }

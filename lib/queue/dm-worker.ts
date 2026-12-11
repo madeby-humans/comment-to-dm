@@ -55,6 +55,7 @@ import {
   reserveWorkspaceDMSend,
 } from "@/lib/billing/usage";
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
+import { pickDmVariant } from "@/lib/automation/dm-variants";
 import {
   buildTrackedUrl,
   renderMessageWithTracking,
@@ -208,6 +209,17 @@ function buildInlineLinkFallback(
     .slice(1)
     .map((link) => buildTrackedUrl(link.slug, undefined, recipientToken));
   return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
+}
+
+/**
+ * A copy of the campaign whose dmMessage is one of its rotating variants, and
+ * that variant's index for the DM log.
+ */
+function withPickedDmVariant<T extends { dmMessage: string; dmMessages?: string[] | null }>(
+  automation: T
+): { automation: T; dmVariant: number } {
+  const picked = pickDmVariant(automation);
+  return { automation: { ...automation, dmMessage: picked.message }, dmVariant: picked.index };
 }
 
 type RevealAutomation = {
@@ -448,6 +460,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     if (!matchResult.matched) {
       continue;
     }
+
+    // MBH-342: one DM variant per comment, reused by the button-template
+    // send and its inline-link fallback so both carry the same text.
+    const dmVariant = pickDmVariant(automation);
 
     const existingLog = await prisma.dmLog.findUnique({
       where: {
@@ -778,7 +794,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         // Try button template first; if Meta rejects it, fall back to inline links.
         const bodyText =
           renderMessageWithoutLink({
-            message: automation.dmMessage,
+            message: dmVariant.message,
             commenterName,
           }) || "Here's your link:";
         const buttons = buildLinkButtons(
@@ -807,7 +823,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             formatError(buttonError)
           );
           const fallbackMessage = buildInlineLinkFallback(
-            automation.dmMessage,
+            dmVariant.message,
             commenterName,
             automation.trackedLinks,
             bodyText,
@@ -827,7 +843,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         }
       } else {
         const dmMessage = renderMessageWithTracking({
-          message: automation.dmMessage,
+          message: dmVariant.message,
           commenterName,
           trackedLinks: automation.trackedLinks,
           recipientToken: hashRecipientId(commenterId),
@@ -854,6 +870,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           dmSentAt: new Date(),
           dmDeliveryUnconfirmed: false,
           errorMessage: null,
+          dmVariant: dmVariant.index,
         },
       });
       // The account can still open conversations: start the refusal count again.
@@ -1284,13 +1301,14 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     return;
   }
 
+  const reveal = withPickedDmVariant(automation);
   try {
     const delivered = await sendPostbackOnce({
       operationId,
       send: () =>
         sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: automation,
+          automation: reveal.automation,
           userId: userId,
           commenterName: commenterName,
           context: "postback",
@@ -1342,8 +1360,9 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
         commentId: dedupeId,
         status: "SENT",
         dmSentAt: new Date(),
+        dmVariant: reveal.dmVariant,
       },
-      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null, dmVariant: reveal.dmVariant },
     });
   } catch (originalError) {
     const error = classifySendError(originalError);
@@ -1615,6 +1634,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       continue;
     }
 
+    // Which DM version the reveal used; null when only the follow prompt went out.
+    let revealedVariant: number | null = null;
     try {
       if (sendFollowPrompt) {
         const promptText = renderMessageWithoutLink({
@@ -1632,9 +1653,11 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           payload: `followcheck:${automation.id}`,
         });
       } else {
+        const reveal = withPickedDmVariant(automation);
+        revealedVariant = reveal.dmVariant;
         await sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: automation,
+          automation: reveal.automation,
           userId: senderId,
           commenterName: commenterName,
           context: "message trigger",
@@ -1673,11 +1696,13 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           commenterName,
           status: "SENT",
           dmSentAt: new Date(),
+          dmVariant: revealedVariant,
         },
         update: {
           status: "SENT",
           dmSentAt: new Date(),
           errorMessage: null,
+          dmVariant: revealedVariant,
         },
       });
     } catch (error) {

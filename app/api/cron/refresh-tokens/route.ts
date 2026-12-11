@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/client";
 import { decryptToken, encryptToken } from "@/lib/meta/oauth";
 import { refreshLongLivedToken } from "@/lib/meta/client";
+import { sendAlert } from "@/lib/ops/alerts";
 
 const DAYS_BEFORE_EXPIRY = 10;
 
@@ -99,6 +100,21 @@ export async function GET(request: NextRequest) {
         error: errorMessage,
       });
     }
+  }
+
+  // MBH-343: a failed refresh means the account stops working when the token
+  // expires, so tell someone now rather than in up to 10 days.
+  const failed = results.filter((result) => result.status === "failed");
+  if (failed.length > 0) {
+    await sendAlert({
+      kind: "token_refresh_failed",
+      title: "Instagram token refresh failed",
+      message: failed
+        .map((result) => `@${result.username}: ${result.error ?? "unknown error"}`)
+        .join("\n") +
+        "\nReconnect the account in Settings before the token expires.",
+      priority: 5,
+    });
   }
 
   return NextResponse.json({

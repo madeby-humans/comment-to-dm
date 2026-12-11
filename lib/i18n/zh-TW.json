@@ -468,5 +468,8 @@
   "{name} Campaign Report": "{name} 活動報表",
   "{type} post": "{type} 貼文",
   "”": "」",
-  "← Campaigns": "← 返回活動列表"
+  "← Campaigns": "← 返回活動列表",
+  "+ Add another DM version": "+ 新增另一個私訊版本",
+  "Remove DM version": "移除私訊版本",
+  "Each person gets one version at random, so DMs don't look identical.": "每個人會隨機收到其中一個版本，讓私訊看起來不會完全相同。"
 }

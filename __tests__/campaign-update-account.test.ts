@@ -92,4 +92,34 @@ describe("PATCH /api/automations", () => {
     expect(response.status).toBe(200);
     expect(mockPrisma.instagramAccount.findFirst).not.toHaveBeenCalled();
   });
+
+  it("replaces the first DM version when only dmMessage is edited (MBH-342)", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      id: "automation_123",
+      workspaceId: "workspace_123",
+      instagramAccountId: "account_old",
+      dmMessage: "old A",
+      dmMessages: ["old A", "old B"],
+    });
+
+    const response = await PATCH(patchRequest({ dmMessage: "new A" }));
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.automation.update).toHaveBeenCalledWith({
+      where: { id: "automation_123" },
+      data: expect.objectContaining({ dmMessage: "new A", dmMessages: ["new A", "old B"] }),
+    });
+  });
+
+  it("keeps dmMessage equal to the first version when versions are saved", async () => {
+    const response = await PATCH(
+      patchRequest({ dmMessage: "ignored", dmMessages: [" first ", "", "second"] })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.automation.update).toHaveBeenCalledWith({
+      where: { id: "automation_123" },
+      data: expect.objectContaining({ dmMessage: "first", dmMessages: ["first", "second"] }),
+    });
+  });
 });

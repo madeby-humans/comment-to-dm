@@ -18,6 +18,12 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
   const allowed = new Set(accountMap.keys());
   const payload = { ...incoming, entry: incoming.entry.filter(e => allowed.has(e.id)) };
   if (!payload.entry.length) return;
+  // Meta webhooks arrive without a workspace. When every entry belongs to one
+  // workspace, record it, so the watchdog can tell a workspace whose webhooks
+  // stopped from one that is merely quiet (MBH-343).
+  const entryWorkspaces = new Set(payload.entry.map(e => accountMap.get(e.id)?.workspaceId));
+  const eventWorkspaceId =
+    workspaceId ?? (entryWorkspaces.size === 1 ? [...entryWorkspaces][0] : undefined);
   const webhookEvent = await prisma.webhookEvent.create({
     data: {
       object:
@@ -25,7 +31,7 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
           ? String(payload.object)
           : null,
       payload: payload as unknown as Prisma.InputJsonValue,
-      ...(workspaceId ? { workspaceId } : {}),
+      ...(eventWorkspaceId ? { workspaceId: eventWorkspaceId } : {}),
       status: "PENDING",
     },
   });

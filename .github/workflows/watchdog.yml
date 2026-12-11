@@ -1,0 +1,36 @@
+name: Watchdog
+
+# MBH-343: calls /api/cron/watchdog every 5 minutes so a dead worker, failing
+# sends or silent webhooks reach the phone through ntfy. Needs two repository
+# secrets: WATCHDOG_BASE_URL (e.g. https://dm.example.com) and CRON_SECRET.
+# GitHub may delay scheduled runs by several minutes under load; for tighter
+# timing point a free external cron (cron-job.org) at the same URL instead.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test alert instead of running the checks"
+        type: boolean
+        default: false
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call watchdog
+        env:
+          BASE_URL: ${{ secrets.WATCHDOG_BASE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          TEST: ${{ inputs.test && '?test=1' || '' }}
+        run: |
+          if [ -z "$BASE_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "WATCHDOG_BASE_URL / CRON_SECRET not set; skipping."
+            exit 0
+          fi
+          curl --fail-with-body -sS --max-time 60 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "$BASE_URL/api/cron/watchdog$TEST"

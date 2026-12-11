@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { MAX_DM_VARIANTS, normalizeDmVariants } from "@/lib/automation/dm-variants";
 import { z } from "zod";
 import { getCurrentWorkspaceId } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
@@ -37,6 +38,12 @@ const createAutomationSchema = z
     matchAnyWord: z.boolean().optional().default(false),
     dmTriggerEnabled: z.boolean().optional().default(false),
     dmMessage: z.string().min(1).max(1000),
+    // MBH-342: rotating DM texts; the worker picks one per send.
+    dmMessages: z
+      .array(z.string().max(1000))
+      .max(MAX_DM_VARIANTS)
+      .optional()
+      .default([]),
     openingDmEnabled: z.boolean().optional().default(false),
     openingDmMessage: z.string().max(1000).optional().nullable(),
     openingDmButtonLabel: z.string().max(64).optional().nullable(),
@@ -101,6 +108,7 @@ const updateAutomationSchema = z.object({
   matchAnyWord: z.boolean().optional(),
   dmTriggerEnabled: z.boolean().optional(),
   dmMessage: z.string().min(1).max(1000).optional(),
+  dmMessages: z.array(z.string().max(1000)).max(MAX_DM_VARIANTS).optional(),
   openingDmEnabled: z.boolean().optional(),
   openingDmMessage: z.string().max(1000).optional().nullable(),
   openingDmButtonLabel: z.string().max(64).optional().nullable(),
@@ -372,6 +380,11 @@ export async function POST(request: NextRequest) {
     .map((m) => m.trim())
     .filter(Boolean);
 
+  const dmVariants = normalizeDmVariants(
+    parsed.data.dmMessage,
+    parsed.data.dmMessages
+  );
+
   const automation = await prisma.automation.create({
     data: {
       name: parsed.data.name,
@@ -384,7 +397,8 @@ export async function POST(request: NextRequest) {
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
       dmTriggerEnabled: parsed.data.dmTriggerEnabled,
-      dmMessage: parsed.data.dmMessage,
+      dmMessage: dmVariants.dmMessage,
+      dmMessages: dmVariants.dmMessages,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled
         ? parsed.data.openingDmMessage || null
@@ -528,6 +542,29 @@ export async function PATCH(request: NextRequest) {
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;
     automationData.postUrl = null;
+  }
+  // Keep the DM variants and dmMessage (always the first variant) in sync.
+  // A client that edits only dmMessage replaces the first variant, so the new
+  // text is what actually gets sent instead of the stored list.
+  if (
+    automationData.dmMessages === undefined &&
+    automationData.dmMessage !== undefined &&
+    existing.dmMessages.length > 0
+  ) {
+    automationData.dmMessages = [
+      automationData.dmMessage,
+      ...existing.dmMessages.slice(1),
+    ];
+  }
+  if (automationData.dmMessages !== undefined) {
+    const variants = normalizeDmVariants(
+      automationData.dmMessage ?? "",
+      automationData.dmMessages
+    );
+    automationData.dmMessages = variants.dmMessages;
+    if (variants.dmMessages.length > 0) {
+      automationData.dmMessage = variants.dmMessage;
+    }
   }
   // Keep the public-reply variations list and the legacy single field in sync.
   if (automationData.publicReplyMessages !== undefined) {
